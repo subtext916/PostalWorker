@@ -67,14 +67,33 @@ postal.closeBox("volume");   // or close(): one last call with value null, close
 
 Values live in the worker, so a tab opening the box later gets the current value.
 
-## Packages: shared content
+## Packages: shared content and a media cache
+
+A package is content the worker keeps for every tab: media, large arrays, parsed JSON.
+
+Let the worker fetch it. However many tabs ask, the url is downloaded once, and a tab that subscribes later gets the cached copy:
 
 ```ts
-postal.package("avatar", ({ content }) => content && show(URL.createObjectURL(content)));
-postal.pack("avatar", await (await fetch("/me.png")).blob());
+// in each window that shows the waveform or video
+const off = postal.package("take-1", ({ content }) => {
+  if (content) video.src = URL.createObjectURL(content); // revoke it when you're done
+});
+postal.fetchPackage("take-1", "/media/take-1.mp4");
 ```
 
-Content can be anything structured-cloneable (Blob, ArrayBuffer, objects…).
+- Content goes only to tabs subscribed with `package()`; other tabs never receive it.
+- `as` picks the format: `"blob"` (default), `"arrayBuffer"`, `"json"`, `"text"`. Also `headers`, `credentials`, and `refresh: true` to download again.
+- **Blobs are cheap to share**: sending a Blob to a tab passes a handle to the same data, not a copy, so three windows playing the same video hold it once. Each tab makes its own object URL. Other formats (ArrayBuffer, JSON) are parsed once in the worker but copied into each subscribing tab, since windows do not share memory.
+- The cache lives in the worker's memory until `postal.unpack(address)`; subscribers then get `content: null`. If the url fails, the tabs that asked get an error (see `onError`).
+- Unsubscribing does not empty the cache, so the next window opens instantly.
+
+You can also pack content yourself; it replaces anything fetched:
+
+```ts
+postal.pack("avatar", await canvas.convertToBlob());
+```
+
+Content can be anything structured-cloneable (Blob, ArrayBuffer, objects…). Worker scripts have the same `pw.fetchPackage()`, `pw.pack()` and `pw.unpack()`, so a script can prefetch or post-process (for example, decode audio once and pack the waveform peaks).
 
 ## Worker scripts
 

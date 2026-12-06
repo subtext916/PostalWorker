@@ -20,6 +20,7 @@ import type {
   BoxItem,
   BoxesOf,
   EventsOf,
+  FetchPackageOptions,
   KeyOf,
   MessageMeta,
   PackageItem,
@@ -43,6 +44,10 @@ export interface WorkerApi<S extends Schema = AnySchema> {
   closeBox<K extends KeyOf<BoxesOf<S>>>(address: K): void;
   package<K extends KeyOf<PackagesOf<S>>>(address: K, handler: (item: PackageItem<PackagesOf<S>, K>) => void): Unsubscribe;
   pack<K extends KeyOf<PackagesOf<S>>>(address: K, content: PackagesOf<S>[K]): void;
+  /** Fetch `url` in the worker once and cache it as the package's content (see the tab API). */
+  fetchPackage<K extends KeyOf<PackagesOf<S>>>(address: K, url: string | URL, options?: FetchPackageOptions): void;
+  /** Release a package's cached content. Subscribers get `content: null`. */
+  unpack<K extends KeyOf<PackagesOf<S>>>(address: K): void;
   /** Open a Server-Sent Events stream in the worker (shared by every tab). Returns a function that closes it. */
   subscribe(url: string, onMessage: (event: MessageEvent<string>) => void, onError?: (event: Event) => void): Unsubscribe;
   /** ids of the tabs currently connected. */

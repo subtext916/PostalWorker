@@ -25,6 +25,7 @@ export type {
   CrossMeta,
   BoxItem,
   PackageItem,
+  FetchPackageOptions,
   Unsubscribe,
   KeyOf,
 } from "./types";

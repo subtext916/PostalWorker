@@ -8,10 +8,62 @@ import { chromium } from "playwright";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const TYPES = { ".js": "text/javascript", ".html": "text/html", ".map": "application/json", ".txt": "text/plain" };
 
-/** Serves /dist/* and /fixtures/* (from test/browser/fixtures). */
+/** A mono 16-bit PCM WAV of `seconds` of silence. */
+function wav(seconds, rate = 8000) {
+  const data = rate * seconds * 2;
+  const b = Buffer.alloc(44 + data);
+  b.write("RIFF", 0); b.writeUInt32LE(36 + data, 4); b.write("WAVE", 8);
+  b.write("fmt ", 12); b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22);
+  b.writeUInt32LE(rate, 24); b.writeUInt32LE(rate * 2, 28); b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34);
+  b.write("data", 36); b.writeUInt32LE(data, 40);
+  return b;
+}
+
+/**
+ * Generated responses, for package tests. Any `?delay=ms` holds the response back.
+ *   /gen/bytes?n=…  n bytes (byte i = i % 251)
+ *   /gen/json?n=…   a JSON array of n numbers
+ *   /gen/audio.wav?s=…  a WAV of s seconds
+ *   /gen/missing    404
+ */
+function generate(url) {
+  switch (url.pathname) {
+    case "/gen/bytes": {
+      const n = Number(url.searchParams.get("n") ?? 1024);
+      const b = Buffer.alloc(n);
+      for (let i = 0; i < n; i++) b[i] = i % 251;
+      return { type: "application/octet-stream", body: b };
+    }
+    case "/gen/json": {
+      const n = Number(url.searchParams.get("n") ?? 10);
+      return { type: "application/json", body: JSON.stringify(Array.from({ length: n }, (_, i) => i)) };
+    }
+    case "/gen/audio.wav":
+      return { type: "audio/wav", body: wav(Number(url.searchParams.get("s") ?? 1)) };
+    default:
+      return null;
+  }
+}
+
+/** Serves /dist/*, /fixtures/* (from test/browser/fixtures) and /gen/*. `hits(path)` counts requests. */
 export async function startServer() {
+  const hits = new Map();
   const server = http.createServer(async (req, res) => {
-    const pathname = decodeURIComponent(new URL(req.url, "http://x").pathname);
+    const url = new URL(req.url, "http://x");
+    hits.set(url.pathname + url.search, (hits.get(url.pathname + url.search) ?? 0) + 1);
+    if (url.pathname.startsWith("/gen/")) {
+      const delay = Number(url.searchParams.get("delay") ?? 0);
+      if (delay) await sleep(delay);
+      const out = generate(url);
+      if (!out) {
+        res.writeHead(404).end();
+        return;
+      }
+      res.writeHead(200, { "content-type": out.type, "cache-control": "no-store" });
+      res.end(out.body);
+      return;
+    }
+    const pathname = decodeURIComponent(url.pathname);
     const rel = pathname.startsWith("/fixtures/")
       ? path.join("test/browser", pathname)
       : pathname.startsWith("/dist/")
@@ -35,6 +87,8 @@ export async function startServer() {
   return {
     A: `http://localhost:${port}`,
     B: `http://127.0.0.1:${port}`,
+    /** requests seen for a path including its query string, e.g. "/gen/bytes?n=10" */
+    hits: (pathAndQuery) => hits.get(pathAndQuery) ?? 0,
     close: () => new Promise((r) => server.close(r)),
   };
 }

@@ -86,5 +86,21 @@ export interface PackageItem<Packages, K extends keyof Packages = keyof Packages
   content: Packages[K] | null;
 }
 
+/**
+ * Options for `fetchPackage()`.
+ * `as` picks what is cached and delivered:
+ *  - `"blob"` (default): a Blob. Sending a Blob to a tab does not copy its bytes,
+ *    so every tab can `URL.createObjectURL(blob)` the same media.
+ *  - `"arrayBuffer"`, `"json"`, `"text"`: parsed once in the worker, then
+ *    structured-cloned (copied) into each subscribing tab.
+ */
+export interface FetchPackageOptions {
+  as?: "blob" | "arrayBuffer" | "json" | "text";
+  headers?: Record<string, string>;
+  credentials?: "omit" | "same-origin" | "include";
+  /** Fetch again even if this url is already cached at this address. */
+  refresh?: boolean;
+}
+
 /** Removes the handler or subscription it was returned from. */
 export type Unsubscribe = () => void;

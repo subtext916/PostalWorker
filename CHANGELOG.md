@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### New
+
+- `fetchPackage(address, url, options?)`, in tabs and worker scripts: the worker fetches the url once and caches it as the package's content. Concurrent and later requests for the same url reuse it. `as`: `"blob"` (default), `"arrayBuffer"`, `"json"`, `"text"`; plus `headers`, `credentials`, `refresh`.
+- `unpack(address)`, in tabs and worker scripts: release a package's cached content.
+- Each tab has a private inbox channel for content meant only for it.
+
+### Changed
+
+- Package content is delivered only to subscribed tabs, through their inboxes. Before, every package update was broadcast to every tab on the channel, so large content was copied into tabs that never asked for it.
+- Unsubscribing from a package tells the worker (new `package-close` message); the cached content stays until `unpack()`.
+- After a fallback leader handover, the new worker refetches packages that were loaded with `fetchPackage()`.
+
 ## 5.0.0
 
 A rewrite in strict TypeScript. The v4 API is still available as the default export; see "Migrating from v4".
