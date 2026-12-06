@@ -56,6 +56,13 @@ postal.package("avatar", ({ content }) => { const b: Blob | null = content; void
 postal.pack("avatar", new Blob());
 // @ts-expect-error wrong content type
 postal.pack("avatar", "a string");
+postal.fetchPackage("avatar", "/me.png");
+postal.fetchPackage("avatar", new URL("https://example.com/me.png"), { as: "blob", credentials: "include", refresh: true });
+postal.unpack("avatar");
+// @ts-expect-error unknown package address
+postal.fetchPackage("nope", "/x");
+// @ts-expect-error unknown format
+postal.fetchPackage("avatar", "/x", { as: "stream" });
 
 // untyped default schema: anything goes, payloads are unknown
 const loose = createPostalWorker({ workerUrl: false });
@@ -80,6 +87,10 @@ defineWorkerScript<AppSchema>((pw) => {
   pw.fire("ping", 1, "others");
   // @ts-expect-error wrong payload
   pw.fire("ping", "x");
+  pw.fetchPackage("avatar", "/me.png", { as: "blob" });
+  pw.unpack("avatar");
+  // @ts-expect-error unknown package address
+  pw.unpack("nope");
 });
 
 // v4 compatibility stays loose (any) and chainable

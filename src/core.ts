@@ -14,10 +14,12 @@ import {
   WORKER_ID,
   assertNever,
   envelope,
+  inboxName,
   isChannelMsg,
   reachesTab,
   type Body,
   type ChannelMsg,
+  type PackageFetchMsg,
   type WireAudience,
 } from "./protocol";
 import type {
@@ -27,6 +29,7 @@ import type {
   BoxesOf,
   CrossMeta,
   EventsOf,
+  FetchPackageOptions,
   KeyOf,
   MessageMeta,
   PackageItem,
@@ -131,6 +134,15 @@ export interface PostalWorker<S extends Schema = AnySchema> {
   package<K extends KeyOf<PackagesOf<S>>>(address: K, handler: (item: PackageItem<PackagesOf<S>, K>) => void): Unsubscribe;
   /** Store content in a package and deliver it to every subscriber. */
   pack<K extends KeyOf<PackagesOf<S>>>(address: K, content: PackagesOf<S>[K]): void;
+  /**
+   * Have the worker fetch `url` and cache the result as the package's content.
+   * However many tabs ask, the url is fetched once; later subscribers get the cached copy.
+   * Content is delivered only to tabs subscribed with `package()`. A failed fetch is
+   * reported through `onError` in the tabs that asked.
+   */
+  fetchPackage<K extends KeyOf<PackagesOf<S>>>(address: K, url: string | URL, options?: FetchPackageOptions): void;
+  /** Release a package's cached content in the worker. Subscribers get `content: null`. */
+  unpack<K extends KeyOf<PackagesOf<S>>>(address: K): void;
 
   /** Stop everything: leave the network, close the channel, release the worker. */
   destroy(): void;
@@ -170,6 +182,8 @@ class PostalWorkerImpl {
   readonly #channelName: string;
   readonly #inert: boolean;
   #channel: BroadcastChannel | undefined;
+  /** private channel: the worker sends package content here, only to this tab */
+  #inbox: BroadcastChannel | undefined;
   #cross: CrossWindows | undefined;
   #worker: SharedWorker | Worker | undefined;
   #releaseLeader: (() => void) | undefined;
@@ -182,6 +196,8 @@ class PostalWorkerImpl {
   readonly #crossEvents = new Registry<AnyCrossHandler>();
   readonly #boxes = new Map<string, BoxState>();
   readonly #packages = new Map<string, PackageState>();
+  /** fetchPackage requests, replayed if a new worker instance takes over */
+  readonly #fetches = new Map<string, Body<PackageFetchMsg>>();
   readonly #loaded = new Set<string>();
 
   readonly #onChannel = (e: MessageEvent): void => this.#handleChannel(e.data);
@@ -193,6 +209,7 @@ class PostalWorkerImpl {
     if (!e.persisted) return; // only back/forward cache restores
     this.#post({ kind: "join" });
     this.#post({ kind: "hello" });
+    for (const address of this.#packages.keys()) this.#post({ kind: "package-open", address });
     this.#cross?.probeFrames();
   };
 
@@ -205,6 +222,8 @@ class PostalWorkerImpl {
 
     this.#channel = new BroadcastChannel(this.#channelName);
     this.#channel.addEventListener("message", this.#onChannel);
+    this.#inbox = new BroadcastChannel(inboxName(this.#channelName, this.id));
+    this.#inbox.addEventListener("message", this.#onChannel);
 
     this.#cross = new CrossWindows({
       selfId: this.id,
@@ -356,13 +375,37 @@ class PostalWorkerImpl {
     const s = state;
     return () => {
       s.handlers.delete(handler);
-      if (s.handlers.size === 0 && this.#packages.get(address) === s) this.#packages.delete(address);
+      if (s.handlers.size === 0 && this.#packages.get(address) === s) {
+        this.#packages.delete(address);
+        if (this.#mode !== "none") this.#post({ kind: "package-close", address });
+      }
     };
   }
 
   pack(address: string, content: unknown): void {
     if (!this.#requireWorker("pack()")) return;
+    this.#fetches.delete(address);
     this.#post({ kind: "package-pack", address, content });
+  }
+
+  fetchPackage(address: string, url: string | URL, options: FetchPackageOptions = {}): void {
+    if (!this.#requireWorker("fetchPackage()")) return;
+    const msg: Body<PackageFetchMsg> = {
+      kind: "package-fetch",
+      address,
+      url: new URL(url, window.location.href).href,
+      as: options.as ?? "blob",
+    };
+    if (options.headers) msg.headers = options.headers;
+    if (options.credentials) msg.credentials = options.credentials;
+    this.#fetches.set(address, msg);
+    this.#post(options.refresh ? { ...msg, refresh: true } : msg);
+  }
+
+  unpack(address: string): void {
+    if (!this.#requireWorker("unpack()")) return;
+    this.#fetches.delete(address);
+    this.#post({ kind: "package-unpack", address });
   }
 
   // ---- lifecycle ------------------------------------------------------------
@@ -377,6 +420,8 @@ class PostalWorkerImpl {
     window.removeEventListener("pageshow", this.#onPageShow);
     this.#channel?.removeEventListener("message", this.#onChannel);
     this.#channel?.close();
+    this.#inbox?.removeEventListener("message", this.#onChannel);
+    this.#inbox?.close();
     this.#cross?.destroy();
     if (this.#worker instanceof Worker) this.#worker.terminate();
     this.#worker = undefined;
@@ -387,6 +432,7 @@ class PostalWorkerImpl {
     this.#crossEvents.clear();
     this.#boxes.clear();
     this.#packages.clear();
+    this.#fetches.clear();
   }
 
   // ---------------------------------------------------------------------------
@@ -504,11 +550,11 @@ class PostalWorkerImpl {
         if (data.to === this.id) this.#finishClose(data.address, data.box);
         return;
       case "package-update": {
-        if (data.to !== undefined && data.to !== this.id) return;
+        // only arrives on this tab's inbox channel
         const state = this.#packages.get(data.address);
         if (!state) return;
         // a late "nothing packed yet" reply must not erase content we already have
-        if (data.to !== undefined && data.content === null && state.last) return;
+        if (data.reply && data.content === null && state.last) return;
         state.last = { content: data.content };
         for (const h of [...state.handlers]) safeCall(() => h({ address: data.address, content: data.content }));
         return;
@@ -524,7 +570,10 @@ class PostalWorkerImpl {
       case "box-post":
       case "box-close":
       case "package-open":
+      case "package-close":
       case "package-pack":
+      case "package-fetch":
+      case "package-unpack":
       case "load":
         return;
       default:
@@ -550,6 +599,8 @@ class PostalWorkerImpl {
         this.#post(v === undefined || v === null ? { kind: "box-open", address } : { kind: "box-open", address, seed: { value: v } }, true);
       }
       for (const address of this.#packages.keys()) this.#post({ kind: "package-open", address }, true);
+      // the new worker has an empty cache: ask it to fetch again (it dedupes across tabs)
+      for (const msg of this.#fetches.values()) this.#post(msg, true);
     }
 
     this.#online = true;

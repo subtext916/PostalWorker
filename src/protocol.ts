@@ -73,16 +73,43 @@ export interface PackageOpenMsg extends Base {
   kind: "package-open";
   address: string;
 }
+export interface PackageCloseMsg extends Base {
+  kind: "package-close";
+  address: string;
+}
 export interface PackagePackMsg extends Base {
   kind: "package-pack";
   address: string;
   content: unknown;
 }
+/** How the worker reads a fetched response before caching it. */
+export type PackageFormat = "blob" | "arrayBuffer" | "json" | "text";
+export interface PackageFetchMsg extends Base {
+  kind: "package-fetch";
+  address: string;
+  /** absolute URL */
+  url: string;
+  as: PackageFormat;
+  headers?: Record<string, string>;
+  credentials?: "omit" | "same-origin" | "include";
+  /** fetch again even if this url is already cached */
+  refresh?: boolean;
+}
+export interface PackageUnpackMsg extends Base {
+  kind: "package-unpack";
+  address: string;
+}
+/**
+ * Package content. Sent only on a subscribing tab's private inbox channel
+ * (see `inboxName`), never on the shared channel, so tabs that did not
+ * subscribe never receive (or deserialize) large content.
+ */
 export interface PackageUpdateMsg extends Base {
   kind: "package-update";
   address: string;
   content: unknown;
-  to?: string;
+  /** answer to this tab's package-open (as opposed to a new pack/fetch/unpack) */
+  reply?: boolean;
 }
 export interface LoadMsg extends Base {
   kind: "load";
@@ -106,7 +133,10 @@ export type ChannelMsg =
   | BoxUpdateMsg
   | BoxClosedMsg
   | PackageOpenMsg
+  | PackageCloseMsg
   | PackagePackMsg
+  | PackageFetchMsg
+  | PackageUnpackMsg
   | PackageUpdateMsg
   | LoadMsg
   | ErrorMsg;
@@ -150,7 +180,10 @@ const CHANNEL_KINDS: ReadonlySet<string> = new Set<ChannelMsg["kind"]>([
   "box-update",
   "box-closed",
   "package-open",
+  "package-close",
   "package-pack",
+  "package-fetch",
+  "package-unpack",
   "package-update",
   "load",
   "error",
@@ -180,6 +213,11 @@ export function isCrossWindowMsg(data: unknown): data is CrossWindowMsg {
 
 export function envelope<T extends ChannelMsg | CrossWindowMsg>(from: string, body: Body<T>): T {
   return { __postal: PROTOCOL, from, ...body } as T;
+}
+
+/** Name of a tab's private BroadcastChannel, used for content meant for that tab only. */
+export function inboxName(channelName: string, tabId: string): string {
+  return `${channelName}#inbox#${tabId}`;
 }
 
 /** Does a channel `fire` with this audience reach the tab `selfId`? (The sender handles itself locally.) */
